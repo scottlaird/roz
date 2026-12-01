@@ -987,3 +987,66 @@ func TestADateIsNotMarkedForLocalising(t *testing.T) {
 		}
 	}
 }
+
+// TestALinearIssueIsALink: a Linear key links to the configured workspace,
+// carries its summary as the tooltip, and renders as text when no workspace
+// is set rather than linking somewhere that does not exist.
+func TestALinearIssueIsALink(t *testing.T) {
+	db := initDB(t)
+	project := addProject(t, db, "Track the issues")
+	linkIssue(t, db, project, "linear", "ENG-12")
+	if _, err := runCLI(t, "issue", "observe", "--db", db, "--tracker", "linear", "ENG-12",
+		"--summary", "Allow scaling up"); err != nil {
+		t.Fatalf("issue observe returned error: %v", err)
+	}
+
+	before, err := renderIndex(t, db)
+	if err != nil {
+		t.Fatalf("render returned error: %v", err)
+	}
+	if strings.Contains(before, "linear.app") {
+		t.Errorf("a Linear issue linked with no workspace configured:\n%s", before)
+	}
+	if !strings.Contains(before, "ENG-12") {
+		t.Errorf("the Linear key is missing from the page:\n%s", before)
+	}
+
+	if _, err := runCLI(t, "config", "set", "--db", db, "--linear-workspace", "acme"); err != nil {
+		t.Fatalf("config set returned error: %v", err)
+	}
+	after, err := renderIndex(t, db)
+	if err != nil {
+		t.Fatalf("render returned error: %v", err)
+	}
+	for _, want := range []string{`href="https://linear.app/acme/issue/ENG-12"`, "Allow scaling up"} {
+		if !strings.Contains(after, want) {
+			t.Errorf("the page does not carry %s:\n%s", want, after)
+		}
+	}
+}
+
+// TestABareKeyInProseLinksOnlyToJira: ENG-12 in free text is shaped like a
+// key in either tracker, so the prose linker links only Jira's configured
+// prefixes and leaves a Linear key it cannot place as text.
+func TestABareKeyInProseLinksOnlyToJira(t *testing.T) {
+	db := initDB(t)
+	project := addProject(t, db, "Track the issues")
+	linkIssue(t, db, project, "linear", "ENG-12")
+	if _, err := runCLI(t, "config", "set", "--db", db, "--linear-workspace", "acme",
+		"--jira-base-url", "https://example.atlassian.net/browse", "--jira-prefix", "CDSS"); err != nil {
+		t.Fatalf("config set returned error: %v", err)
+	}
+	addAction(t, db, "--title", "follow up", "--verb", "decide", "--project", project,
+		"--why", "see ENG-12 and CDSS-1744")
+
+	page, err := renderIndex(t, db)
+	if err != nil {
+		t.Fatalf("render returned error: %v", err)
+	}
+	if !strings.Contains(page, `href="https://example.atlassian.net/browse/CDSS-1744"`) {
+		t.Errorf("the Jira key in prose did not link:\n%s", page)
+	}
+	if !strings.Contains(page, "<p>see ENG-12 and ") {
+		t.Errorf("ENG-12 in prose should stay text; only the issue chip links it:\n%s", page)
+	}
+}

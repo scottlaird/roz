@@ -962,3 +962,98 @@ func applyMigrationsBefore(t *testing.T, version int) *sql.DB {
 	}
 	return db
 }
+
+// TestLinearMigrationKeepsEveryIssueAndLink: 0044 rebuilds tracker_issue to
+// widen its CHECK, and three tables point at it. Every issue and every link
+// has to come through unchanged, and the foreign keys have to hold after.
+func TestLinearMigrationKeepsEveryIssueAndLink(t *testing.T) {
+	db := applyMigrationsBefore(t, 44)
+	at := "2026-08-01T00:00:00.000Z"
+
+	for _, insert := range []string{
+		`INSERT INTO project (id, kind, n, title, status, created_at, updated_at)
+		 VALUES ('ROZ1', 'ROZ', 1, 'Scale up', 'active', '` + at + `', '` + at + `')`,
+		`INSERT INTO action (id, kind, n, title, verb, state, created_at, updated_at)
+		 VALUES ('NA1', 'NA', 1, 'Wait for it', 'write', 'ready', '` + at + `', '` + at + `')`,
+		`INSERT INTO github_repo (id, owner, name, tracked_since)
+		 VALUES ('owner/repo', 'owner', 'repo', '` + at + `')`,
+		`INSERT INTO pr (id, repo, number, title, tracked_since)
+		 VALUES ('owner/repo#1', 'owner/repo', 1, 'the fix', '` + at + `')`,
+		`INSERT INTO tracker_issue (id, tracker, key, summary, status, iteration, assignee,
+		                           synced_at, created_at, updated_at, closed_at)
+		 VALUES ('jira:ABC-12', 'jira', 'ABC-12', 'Allow scaling up', 'Done', 'Sprint 42', 'pat',
+		         '` + at + `', '` + at + `', '` + at + `', '` + at + `')`,
+		`INSERT INTO tracker_issue (id, tracker, key, created_at, updated_at)
+		 VALUES ('github:owner/repo#7', 'github', 'owner/repo#7', '` + at + `', '` + at + `')`,
+		`INSERT INTO project_tracker_issue (project_id, issue_id, created_at)
+		 VALUES ('ROZ1', 'jira:ABC-12', '` + at + `')`,
+		`INSERT INTO action_tracker_issue (action_id, issue_id, created_at)
+		 VALUES ('NA1', 'github:owner/repo#7', '` + at + `')`,
+		`INSERT INTO pr_tracker_issue (pr_id, issue_id, source, created_at)
+		 VALUES ('owner/repo#1', 'jira:ABC-12', 'github', '` + at + `')`,
+	} {
+		if _, err := db.Exec(insert); err != nil {
+			t.Fatalf("seeding: %v", err)
+		}
+	}
+
+	dump := func(query string) string {
+		t.Helper()
+		rows, err := db.Query(query)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		var b strings.Builder
+		for rows.Next() {
+			values := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range values {
+				ptrs[i] = &values[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatalf("%s: %v", query, err)
+			}
+			fmt.Fprintln(&b, values...)
+		}
+		return b.String()
+	}
+	queries := []string{
+		"SELECT * FROM tracker_issue ORDER BY id",
+		"SELECT * FROM project_tracker_issue ORDER BY project_id, issue_id",
+		"SELECT * FROM action_tracker_issue ORDER BY action_id",
+		"SELECT * FROM pr_tracker_issue ORDER BY pr_id, issue_id",
+	}
+	before := make([]string, len(queries))
+	for i, q := range queries {
+		before[i] = dump(q)
+	}
+
+	if _, _, err := migrate(context.Background(), db); err != nil {
+		t.Fatalf("migrate() returned error: %v", err)
+	}
+
+	for i, q := range queries {
+		if got := dump(q); got != before[i] {
+			t.Errorf("%s changed.\nbefore: %s\nafter:  %s", q, before[i], got)
+		}
+	}
+	if fk := dump("PRAGMA foreign_key_check"); fk != "" {
+		t.Errorf("foreign key violations after the migration:\n%s", fk)
+	}
+	if _, err := db.Exec(`INSERT INTO tracker_issue (id, tracker, key, created_at, updated_at)
+		VALUES ('linear:ENG-1', 'linear', 'ENG-1', '` + at + `', '` + at + `')`); err != nil {
+		t.Errorf("a linear issue was refused after the migration: %v", err)
+	}
+	var workspace string
+	if err := db.QueryRow("SELECT linear_workspace FROM config").Scan(&workspace); err != nil {
+		t.Fatalf("reading config.linear_workspace: %v", err)
+	}
+	if workspace != "" {
+		t.Errorf("linear_workspace = %q, want empty", workspace)
+	}
+}

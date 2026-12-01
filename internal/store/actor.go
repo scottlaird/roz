@@ -36,6 +36,9 @@ const (
 	// ActorGitHubIssueManual is the same again for GitHub issues. Distinct
 	// from ActorSyncGitHub, which reads pull requests for real.
 	ActorGitHubIssueManual Actor = "sync:github-issue-manual"
+
+	// ActorLinearManual is the same for Linear, which nothing reads yet either.
+	ActorLinearManual Actor = "sync:linear-manual"
 )
 
 // ManualActorFor is the actor to record when a person hand-enters what a
@@ -47,6 +50,8 @@ func ManualActorFor(tracker string) (Actor, error) {
 		return ActorJiraManual, nil
 	case TrackerGitHub:
 		return ActorGitHubIssueManual, nil
+	case TrackerLinear:
+		return ActorLinearManual, nil
 	default:
 		return "", ValidateTracker(tracker)
 	}

@@ -15,11 +15,11 @@ import (
 
 // syncSources are the external systems this build can read.
 //
-// jira and slack are named in the design but not implemented, and are listed
-// so the error says so rather than "unknown source".
+// jira, linear and slack are named in the design but not implemented, and are
+// listed so the error says so rather than "unknown source".
 var syncSources = map[string]bool{"github": true}
 
-var plannedSources = map[string]bool{"jira": true, "slack": true}
+var plannedSources = map[string]bool{"jira": true, "linear": true, "slack": true}
 
 // newFetcher builds the GitHub client. A test replaces it.
 var newFetcher = func() ghsync.Fetcher { return github.New() }

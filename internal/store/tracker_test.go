@@ -539,3 +539,80 @@ func TestAClosureIsNotUnsaidBySilence(t *testing.T) {
 }
 
 func text(s string) sql.NullString { return sql.NullString{String: s, Valid: true} }
+
+func TestLinearIsATracker(t *testing.T) {
+	if err := ValidateTracker(TrackerLinear); err != nil {
+		t.Errorf("ValidateTracker(linear) returned error: %v", err)
+	}
+	err := ValidateTracker("trello")
+	if err == nil {
+		t.Fatal("ValidateTracker(trello) accepted an unknown tracker")
+	}
+	if !strings.Contains(err.Error(), "jira, github or linear") {
+		t.Errorf("error does not name the alternatives: %v", err)
+	}
+
+	actor, err := ManualActorFor(TrackerLinear)
+	if err != nil {
+		t.Fatalf("ManualActorFor(linear) returned error: %v", err)
+	}
+	if actor != ActorLinearManual || actor == ActorJiraManual {
+		t.Errorf("ManualActorFor(linear) = %q, want %q", actor, ActorLinearManual)
+	}
+}
+
+// TestALinearKeyIsNotAJiraKey: the two trackers' keys have the same shape,
+// and a team moving between them can have ABC-12 in both. They are different
+// issues, so they have to be different rows.
+func TestALinearKeyIsNotAJiraKey(t *testing.T) {
+	ctx := context.Background()
+	st := newStore(t)
+
+	if _, err := st.ObserveTrackerIssues(ctx, ActorJiraManual, []TrackerObservation{{
+		Tracker: TrackerJira, Key: "ABC-12", Summary: sql.NullString{String: "old", Valid: true},
+	}}); err != nil {
+		t.Fatalf("observing the Jira issue: %v", err)
+	}
+	if _, err := st.ObserveTrackerIssues(ctx, ActorLinearManual, []TrackerObservation{{
+		Tracker: TrackerLinear, Key: "ABC-12", Summary: sql.NullString{String: "new", Valid: true},
+	}}); err != nil {
+		t.Fatalf("observing the Linear issue: %v", err)
+	}
+
+	issues, err := st.ListTrackerIssues(ctx, IssueFilter{})
+	if err != nil {
+		t.Fatalf("ListTrackerIssues() returned error: %v", err)
+	}
+	summaries := map[string]string{}
+	for _, issue := range issues {
+		summaries[issue.ID] = issue.Summary
+	}
+	if summaries["jira:ABC-12"] != "old" || summaries["linear:ABC-12"] != "new" {
+		t.Errorf("summaries = %v, want jira:ABC-12=old and linear:ABC-12=new", summaries)
+	}
+}
+
+func TestLinearIssueURL(t *testing.T) {
+	for _, c := range []struct{ workspace, key, want string }{
+		{"acme", "ENG-12", "https://linear.app/acme/issue/ENG-12"},
+		{"", "ENG-12", ""},
+		{"acme", "", ""},
+	} {
+		if got := LinearIssueURL(c.workspace, c.key); got != c.want {
+			t.Errorf("LinearIssueURL(%q, %q) = %q, want %q", c.workspace, c.key, got, c.want)
+		}
+	}
+}
+
+func TestValidateLinearWorkspace(t *testing.T) {
+	for _, ok := range []string{"", "acme", "acme-corp", "a1"} {
+		if err := ValidateLinearWorkspace(ok); err != nil {
+			t.Errorf("ValidateLinearWorkspace(%q) returned error: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"https://linear.app/acme", "Acme", "acme/issue", "-acme", "ac me"} {
+		if err := ValidateLinearWorkspace(bad); err == nil {
+			t.Errorf("ValidateLinearWorkspace(%q) accepted it", bad)
+		}
+	}
+}

@@ -33,7 +33,7 @@ func newIssueObserveCmd() *cobra.Command {
 		Short: "Record by hand what a tracker says about an issue",
 		Long: "Stands in for tracker sync, which exists for GitHub and no other\n" +
 			"tracker: `roz sync github` reads the issues projects track, and a Jira\n" +
-			"one gets here or not at all.\n\n" +
+			"or Linear one gets here or not at all.\n\n" +
 			"Keyed on the issue rather than on the project, because that is what an\n" +
 			"integration would have: a Jira issue does not know it is ROZ106. Every\n" +
 			"project carrying the key is updated, and a key no project carries is\n" +
@@ -77,12 +77,13 @@ func addObserveFlags(cmd *cobra.Command) {
 
 // addTrackerFlag registers --tracker where a command needs one.
 //
-// Defaulted rather than required, because jira is the only tracker anything
-// can read and every issue recorded so far is one. The default is a statement
-// about today, and worth revisiting the moment a second tracker works.
+// Defaulted to jira rather than required, because most issues recorded so far
+// are Jira ones and existing invocations pass no flag. Linear and GitHub keys
+// need it said: a Linear key is shaped like a Jira one, so the default cannot
+// be inferred from the key.
 func addTrackerFlag(cmd *cobra.Command) {
 	cmd.Flags().String(flagTracker, store.TrackerJira,
-		"which tracker the key belongs to: "+strings.Join(store.Trackers, " or "))
+		"which tracker the key belongs to: "+store.TrackerList())
 }
 
 func runIssueObserve(cmd *cobra.Command, args []string) error {

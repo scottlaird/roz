@@ -65,6 +65,14 @@ type Config struct {
 	// the numbers mean -- "P5 is maybe someday" -- and that is said once, not
 	// per project.
 	InactivePriority int64 `db:"inactive_priority"`
+
+	// LinearWorkspace is the URL name of the Linear workspace, the part of
+	// https://linear.app/<workspace>/issue/ENG-12 between the host and /issue.
+	// Empty renders Linear keys as text.
+	//
+	// A name rather than a base URL, unlike Jira's, because Linear has one host:
+	// a full URL would be a second place for that host to be written wrong.
+	LinearWorkspace string `db:"linear_workspace"`
 }
 
 func (c *Config) table() string       { return "config" }
@@ -148,6 +156,9 @@ func (c *Config) Validate() error {
 	if err := ValidateJiraBaseURL(c.JiraBaseURL); err != nil {
 		return err
 	}
+	if err := ValidateLinearWorkspace(c.LinearWorkspace); err != nil {
+		return err
+	}
 	if c.InactivePriority < 0 || c.InactivePriority > 9 {
 		return fmt.Errorf("inactive priority %d is not a priority: 1 to 9, or 0 for no cutoff",
 			c.InactivePriority)
@@ -162,6 +173,31 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// linearWorkspacePattern is what Linear allows in a workspace's URL name.
+var linearWorkspacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// ValidateLinearWorkspace checks a workspace URL name. Empty is allowed and
+// means "do not link".
+//
+// A pasted URL is refused rather than trimmed down to the name: guessing which
+// path segment was meant is how a link ends up pointing at the wrong place.
+func ValidateLinearWorkspace(workspace string) error {
+	if workspace == "" || linearWorkspacePattern.MatchString(workspace) {
+		return nil
+	}
+	return fmt.Errorf("linear workspace %q is not a workspace URL name: "+
+		"use the part of https://linear.app/<workspace>/... after the host, e.g. acme", workspace)
+}
+
+// LinearIssueURL addresses a Linear issue, or returns "" when no workspace is
+// configured or the key is empty.
+func LinearIssueURL(workspace, key string) string {
+	if workspace == "" || key == "" {
+		return ""
+	}
+	return "https://linear.app/" + workspace + "/issue/" + key
 }
 
 // ValidateJiraBaseURL checks that a key appended to the base would produce a

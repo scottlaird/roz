@@ -146,6 +146,11 @@ func TestConfigSetRejections(t *testing.T) {
 			wantErr: "project key",
 		},
 		{
+			name:    "a Linear URL rather than a workspace name",
+			args:    []string{"config", "set", "--linear-workspace", "https://linear.app/acme"},
+			wantErr: "workspace URL name",
+		},
+		{
 			name:    "sync may not write settings",
 			args:    []string{"config", "set", "--owner", "scott", "--actor", "sync:github"},
 			wantErr: "sync actors are set by",

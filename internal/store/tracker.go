@@ -11,15 +11,17 @@ import (
 // Trackers roz can hold an issue from.
 //
 // A closed set for the reason pr.tracked_because is one: consumers branch on
-// it, and a tracker nothing can read is not useful. github is here before
-// anything reads it so that the schema is not what blocks that work.
+// it, and a tracker nothing can read is not useful. github was here before
+// anything read it so that the schema was not what blocked that work, and
+// linear is here on the same terms: observed by hand, like jira.
 const (
 	TrackerJira   = "jira"
 	TrackerGitHub = "github"
+	TrackerLinear = "linear"
 )
 
 // Trackers is the vocabulary, in the order a listing should show it.
-var Trackers = []string{TrackerJira, TrackerGitHub}
+var Trackers = []string{TrackerJira, TrackerGitHub, TrackerLinear}
 
 // ValidateTracker refuses a tracker the schema would refuse, with an error
 // that names the alternatives rather than quoting a CHECK constraint.
@@ -29,8 +31,15 @@ func ValidateTracker(tracker string) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("tracker %q is not recognised: use %s",
-		tracker, strings.Join(Trackers, " or "))
+	return fmt.Errorf("tracker %q is not recognised: use %s", tracker, TrackerList())
+}
+
+// TrackerList is the vocabulary as a phrase, e.g. "jira, github or linear".
+func TrackerList() string {
+	if len(Trackers) < 2 {
+		return strings.Join(Trackers, "")
+	}
+	return strings.Join(Trackers[:len(Trackers)-1], ", ") + " or " + Trackers[len(Trackers)-1]
 }
 
 // IssueID composes the identifier, the way a pull request's is composed from

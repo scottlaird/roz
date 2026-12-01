@@ -233,9 +233,11 @@ func loadPageData(ctx context.Context, st *store.Store, now time.Time, cfg setti
 // that page draws: a link to one of them is an anchor, and to anything else
 // a trip to its own page.
 func (d *pageData) prose(onPage map[string]bool) *prose {
-	return newProse(d.cfg.jiraBase, d.cfg.jiraPrefixes, d.shortNames,
+	text := newProse(d.cfg.jiraBase, d.cfg.jiraPrefixes, d.shortNames,
 		refsFor(d.everyAction, d.everyProject, onPage),
 		titlesFrom(d.allPRs, d.allIssues, d.everyAction, d.everyProject))
+	text.linearWorkspace = d.cfg.linearWorkspace
+	return text
 }
 
 // shell is the part of every page that is the same page: the heading, the

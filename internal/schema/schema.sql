@@ -91,7 +91,11 @@ CREATE TABLE config (
                   CHECK (review_day IN ('monday','tuesday','wednesday','thursday','friday','saturday','sunday')),
   -- Projects at this priority or higher are not active work, and their actions
   -- leave the queue. 0 is no cutoff. See 0043.
-  inactive_priority INTEGER NOT NULL DEFAULT 0 CHECK (inactive_priority BETWEEN 0 AND 9)
+  inactive_priority INTEGER NOT NULL DEFAULT 0 CHECK (inactive_priority BETWEEN 0 AND 9),
+  -- Where a Linear key becomes a link: the workspace's URL name, as in
+  -- https://linear.app/<workspace>/issue/ENG-12. Empty renders keys as text.
+  -- See 0044.
+  linear_workspace TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 INSERT INTO config (id, created_at, updated_at)
@@ -497,8 +501,8 @@ CREATE TABLE pr (
 -- Its own entity rather than columns on project, because one piece of work
 -- legitimately maps to more than one issue and a column can hold one key.
 CREATE TABLE tracker_issue (
-  id         TEXT PRIMARY KEY,          -- 'jira:CDSS-1744' | 'github:owner/repo#123'
-  tracker    TEXT NOT NULL CHECK (tracker IN ('jira','github')),
+  id         TEXT PRIMARY KEY,          -- 'jira:ABC-12' | 'github:owner/repo#123' | 'linear:ENG-12'
+  tracker    TEXT NOT NULL CHECK (tracker IN ('jira','github','linear')),
   key        TEXT NOT NULL,             -- the tracker's own identifier, as it writes it
   summary    TEXT NOT NULL DEFAULT '',  -- observed from here down
   -- The tracker's vocabulary, NOT ours: 'To Do' | 'In Progress' | 'open' | ...
@@ -506,14 +510,14 @@ CREATE TABLE tracker_issue (
   -- likes and a CHECK here would turn someone else's release into a failing
   -- ingest.
   status     TEXT,
-  iteration  TEXT,                      -- Jira's sprint, GitHub's milestone
+  iteration  TEXT,                      -- Jira's sprint, GitHub's milestone, Linear's cycle
   assignee   TEXT,                      -- display name; empty string means unassigned
   synced_at  TEXT,                      -- when the tracker was last read for this issue
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   -- when the tracker says it closed, for the same reason pr.merged_at exists.
-  -- NULL means not closed, or -- for Jira, which nothing reads -- that nobody
-  -- has said; status is what answers whether it is open. See 0027.
+  -- NULL means not closed, or -- for Jira and Linear, which nothing reads --
+  -- that nobody has said; status is what answers whether it is open. See 0027.
   closed_at  TEXT,
   UNIQUE (tracker, key),
   CHECK (id = tracker || ':' || key)

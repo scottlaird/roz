@@ -18,21 +18,22 @@ const (
 	flagReviewDay   = "review-day"
 	flagJiraPrefix  = "jira-prefix"
 	flagInactive    = "inactive-priority"
+	flagLinearWS    = "linear-workspace"
 )
 
 // configFieldFlags are the settable columns. All authored: there is nothing
 // here for sync to write.
-var configFieldFlags = []string{flagOwner, flagJiraBaseURL, flagJiraPrefix, flagPollWindow,
-	flagWeekStart, flagReviewDay, flagInactive}
+var configFieldFlags = []string{flagOwner, flagJiraBaseURL, flagJiraPrefix, flagLinearWS,
+	flagPollWindow, flagWeekStart, flagReviewDay, flagInactive}
 
 func newConfigCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "config",
 		Short: "Settings the database carries, rather than every invocation",
-		Long: "The Jira host, the project keys worth linking, and the name on the\n" +
-			"page. These are properties of the queue, not of one command, so they\n" +
-			"live in the database with everything else and are visible to anything\n" +
-			"reading it.\n\n" +
+		Long: "The Jira host, the project keys worth linking, the Linear workspace,\n" +
+			"and the name on the page. These are properties of the queue, not of\n" +
+			"one command, so they live in the database with everything else and\n" +
+			"are visible to anything reading it.\n\n" +
 			"`show` also prints the identifier prefixes, which are a property of\n" +
 			"the queue in the same sense but not a setting: they are chosen at\n" +
 			"`init` and write-once afterwards, since changing one would orphan\n" +
@@ -136,6 +137,9 @@ func newConfigSetCmd() *cobra.Command {
 	f.StringArray(flagJiraPrefix, nil,
 		"a project key worth linking, e.g. CDSS; repeat for more, and replaces the whole list. "+
 			"Without one, no key is linked: the pattern also matches UTF-8 and SHA-256.")
+	f.String(flagLinearWS, "",
+		"the Linear workspace's URL name, as in https://linear.app/<workspace>/issue/ENG-12, "+
+			"so Linear keys become links; empty renders them as plain text")
 	f.String(flagWeekStart, "monday",
 		"the day a week is labelled from: what \"Week of ...\" means in a heading")
 	f.String(flagReviewDay, "friday",
@@ -244,6 +248,14 @@ func applyConfigFlags(cmd *cobra.Command, cfg *store.Config) error {
 		// Trailing slashes are stripped here rather than at every use, so the
 		// stored value is the one the log and `config show` report.
 		cfg.JiraBaseURL = strings.TrimSuffix(v, "/")
+	}
+	if f.Changed(flagLinearWS) {
+		v, err := f.GetString(flagLinearWS)
+		if err != nil {
+			return err
+		}
+		// Checked by Config.Validate, which SaveConfig runs.
+		cfg.LinearWorkspace = strings.TrimSpace(v)
 	}
 	if f.Changed(flagJiraPrefix) {
 		v, err := f.GetStringArray(flagJiraPrefix)

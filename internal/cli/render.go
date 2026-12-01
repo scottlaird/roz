@@ -105,16 +105,17 @@ func renderRoute(ctx context.Context, st *store.Store, now time.Time, live bool,
 
 // settings is what the page needs from `roz config`, resolved.
 type settings struct {
-	owner        string
-	jiraBase     string
-	jiraPrefixes []string
+	owner           string
+	jiraBase        string
+	jiraPrefixes    []string
+	linearWorkspace string
 }
 
 // pageSettings reads the settings for one page.
 //
 // The database is the source; the two environment variables override it for a
 // single run, which is how you render somebody else's queue against your own
-// Jira without writing that decision down. They are the only override left —
+// Jira or Linear without writing that decision down. They are the only override left —
 // these used to be flags, which meant passing them on every invocation and
 // left anything reading the database directly with no way to know them.
 func pageSettings(ctx context.Context, st *store.Store) (settings, error) {
@@ -128,15 +129,19 @@ func pageSettings(ctx context.Context, st *store.Store) (settings, error) {
 	}
 
 	resolved := settings{
-		owner:        cfg.Owner,
-		jiraBase:     cfg.JiraBaseURL,
-		jiraPrefixes: prefixes,
+		owner:           cfg.Owner,
+		jiraBase:        cfg.JiraBaseURL,
+		jiraPrefixes:    prefixes,
+		linearWorkspace: cfg.LinearWorkspace,
 	}
 	if v := os.Getenv("ROZ_JIRA_BASE_URL"); v != "" {
 		resolved.jiraBase = v
 	}
 	if v := os.Getenv("ROZ_JIRA_PREFIXES"); v != "" {
 		resolved.jiraPrefixes = splitPrefixes(v)
+	}
+	if v := os.Getenv("ROZ_LINEAR_WORKSPACE"); v != "" {
+		resolved.linearWorkspace = v
 	}
 	return resolved, nil
 }

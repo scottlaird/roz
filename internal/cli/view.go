@@ -17,7 +17,7 @@ import (
 
 // prose is everything the page needs in order to turn stored text into
 // clickable HTML: what counts as an identifier, how to render a Markdown
-// field, and where a Jira key points.
+// field, and where a Jira or Linear key points.
 //
 // It is built once per page and passed down, rather than threading a base URL
 // and a prefix list through every row function. Building the renderer once
@@ -27,6 +27,10 @@ type prose struct {
 	links    *markdown.Linker
 	markdown *markdown.Renderer
 	jiraBase string
+	// linearWorkspace addresses a Linear issue held by roz. Unlike Jira's
+	// base, it never reaches the prose linker: a bare ABC-123 in free text is
+	// shaped like both trackers' keys, and the linker only links Jira's.
+	linearWorkspace string
 	// shorts maps a repository to what to call it, which is the opposite
 	// direction from the linker's map. Prose reads `roz#101` and has to work
 	// out which repository that is; a chip has the repository and has to work
@@ -477,8 +481,9 @@ func prRow(p store.ActionPR, text *prose) prView {
 //
 // The link is built from the tracker's own key, not from the composed id: the
 // id carries a `jira:` prefix that means something here and nothing to Jira.
-// An issue from a tracker with no address — a Jira one with no configured base
-// — renders as text, because a link that goes nowhere is worse than none.
+// An issue from a tracker with no address — a Jira one with no configured base,
+// a Linear one with no workspace — renders as text, because a link that goes
+// nowhere is worse than none.
 func issueViews(issues []*store.TrackerIssue, text *prose) []issueView {
 	views := make([]issueView, 0, len(issues))
 	for _, issue := range issues {
@@ -501,6 +506,8 @@ func issueViews(issues []*store.TrackerIssue, text *prose) []issueView {
 		case store.TrackerGitHub:
 			view.Label = text.short(issue.Key)
 			view.URL = issueURL(issue.Key)
+		case store.TrackerLinear:
+			view.URL = store.LinearIssueURL(text.linearWorkspace, issue.Key)
 		}
 		views = append(views, view)
 	}

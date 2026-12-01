@@ -140,7 +140,7 @@ first glance.  A non-exhaustive list:
 Meet Alice.
 
 Alice is a software developer at ExampleCorp.  ExampleCorp builds
-software on GitHub, tracks issues in GitHub Issues or Jira, and asks
+software on GitHub, tracks issues in GitHub Issues, Jira or Linear, and asks
 for code review in per-team Slack channels. Its code is spread across
 several repositories.  Most repos have `CODEOWNERS` files that dictate
 which team(s) can approve changes to specific files or

@@ -562,11 +562,19 @@ keys render as plain text, because the shape of a key is not distinctive —
 `UTF-8`, `SHA-256` and `CVE-2024-1234` all match it, and a link that goes
 confidently to the wrong place is worse than no link.
 
+Linear issues link through `--linear-workspace`, the workspace's URL name
+(`https://linear.app/<workspace>/issue/ENG-12`), and only where roz holds the
+issue — a key on a project, an action or a pull request. A Linear key is
+shaped exactly like a Jira one, so free text is left alone: an `ABC-12` in
+prose links to Jira when `ABC` is a configured prefix, and to nothing
+otherwise.
+
 `--db` stays a flag, since it says which database to open. Its value lives on
 the command tree that parsed it rather than in a package variable, so two
 command trees in one process — which is what `roz mcp` builds, one per tool
-call — cannot end up pointed at each other's database. `ROZ_JIRA_BASE_URL`
-and `ROZ_JIRA_PREFIXES` override the stored values for a single run.
+call — cannot end up pointed at each other's database. `ROZ_JIRA_BASE_URL`,
+`ROZ_JIRA_PREFIXES` and `ROZ_LINEAR_WORKSPACE` override the stored values for
+a single run.
 
 ## Ranking
 

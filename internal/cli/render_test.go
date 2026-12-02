@@ -796,7 +796,7 @@ func TestATrackerIssueCarriesItsSummary(t *testing.T) {
 		"--jira-prefix", "CDSS"); err != nil {
 		t.Fatalf("config set returned error: %v", err)
 	}
-	if _, err := runCLI(t, "issue", "observe", "--db", db, "CDSS-1744",
+	if _, err := runCLI(t, "issue", "observe", "--db", db, "CDSS-1744", "--tracker", "jira",
 		"--summary", "Allow scaling walker cells up", "--status", "In Progress"); err != nil {
 		t.Fatalf("issue observe returned error: %v", err)
 	}

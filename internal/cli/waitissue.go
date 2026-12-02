@@ -51,11 +51,12 @@ func runActionWaitIssue(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	tracker, err := f.GetString(flagTracker)
+	resolver, err := newTrackerResolver(cmd)
 	if err != nil {
 		return err
 	}
-	if err := store.ValidateTracker(tracker); err != nil {
+	tracker, err := resolver.For(key)
+	if err != nil {
 		return err
 	}
 

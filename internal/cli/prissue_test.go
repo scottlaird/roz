@@ -15,7 +15,7 @@ func TestPRLinkIssueIsTheJiraPath(t *testing.T) {
 	db, pr := trackedPR(t)
 
 	out, err := runCLI(t, "pr", "link-issue", pr, "--db", db,
-		"--issue", "CDSS-1744", "--actor", "agent:test")
+		"--issue", "CDSS-1744", "--tracker", "jira", "--actor", "agent:test")
 	if err != nil {
 		t.Fatalf("pr link-issue returned error: %v", err)
 	}

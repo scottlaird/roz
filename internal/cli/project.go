@@ -97,7 +97,7 @@ func addProjectFieldFlags(cmd *cobra.Command) {
 	f.String(flagParent, "",
 		"the project this is part of, e.g. SL7; \"\" clears it. Display only: a parent does not block or close a child")
 	f.StringArray(flagJiraKeyOld, nil, "issue to track, e.g. CDSS-1744; repeatable")
-	_ = f.MarkDeprecated(flagJiraKeyOld, "use --issue, with --tracker if it is not Jira")
+	_ = f.MarkDeprecated(flagJiraKeyOld, "use --issue")
 	addTrackerFlag(cmd)
 	f.String(flagJSON, "", "authored columns as a JSON object, keyed by column name")
 }
@@ -170,16 +170,12 @@ func runProjectAdd(cmd *cobra.Command, _ []string) error {
 	}
 	// Linking happens here rather than in applyProjectFlags because it is a
 	// row in another table, not a column on this one.
-	keys, err := issueKeysFrom(cmd)
+	links, err := issueLinksFrom(cmd)
 	if err != nil {
 		return err
 	}
-	tracker, err := cmd.Flags().GetString(flagTracker)
-	if err != nil {
-		return err
-	}
-	for _, key := range keys {
-		if err := tx.LinkProjectIssue(ctx, p.ID, tracker, key); err != nil {
+	for _, link := range links {
+		if err := tx.LinkProjectIssue(ctx, p.ID, link.tracker, link.key); err != nil {
 			return err
 		}
 	}
@@ -428,7 +424,7 @@ func issueFlagsOnSet(cmd *cobra.Command, project string) error {
 		return fmt.Errorf(
 			"--%s does not set a column: which issues a project tracks is a link, "+
 				"since one project may track several. Use `roz project link-issue "+
-				"--project %s --issue %s` (and --tracker if it is not Jira), or "+
+				"--project %s --issue %s` (with --tracker if the key alone does not say), or "+
 				"`unlink-issue` to remove one",
 			name, project, key)
 	}
@@ -1009,8 +1005,16 @@ func loadPair(ctx context.Context, tx *store.Tx, blockedID, blockerID string) (b
 	return blocked, blocker, nil
 }
 
-// issueKeysFrom reads --issue, accepting the superseded --jira-key too.
-func issueKeysFrom(cmd *cobra.Command) ([]string, error) {
+// issueLink is one issue a command was asked to link, with its tracker
+// resolved.
+type issueLink struct{ tracker, key string }
+
+// issueLinksFrom reads --issue, accepting the superseded --jira-key too.
+//
+// Each --issue key is resolved on its own, so one command may link issues
+// from more than one tracker. A --jira-key key is Jira unless --tracker says
+// otherwise: the flag's name was the statement.
+func issueLinksFrom(cmd *cobra.Command) ([]issueLink, error) {
 	f := cmd.Flags()
 	keys, err := f.GetStringArray(flagIssueKey)
 	if err != nil {
@@ -1020,5 +1024,24 @@ func issueKeysFrom(cmd *cobra.Command) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(keys, old...), nil
+	resolver, err := newTrackerResolver(cmd)
+	if err != nil {
+		return nil, err
+	}
+	links := make([]issueLink, 0, len(keys)+len(old))
+	for _, key := range keys {
+		tracker, err := resolver.For(key)
+		if err != nil {
+			return nil, err
+		}
+		links = append(links, issueLink{tracker, key})
+	}
+	for _, key := range old {
+		tracker := store.TrackerJira
+		if resolver.explicit != "" {
+			tracker = resolver.explicit
+		}
+		links = append(links, issueLink{tracker, key})
+	}
+	return links, nil
 }

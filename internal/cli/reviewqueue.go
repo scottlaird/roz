@@ -30,6 +30,7 @@ const (
 	flagQueueFormat        = "format"
 	flagQueueShowReasons   = "show-reasons"
 	flagQueueJiraURL       = "jira-url"
+	flagQueueIssueTracker  = "issue-tracker"
 	flagQueueTable         = "table"
 	flagQueuePageSize      = "page-size"
 	flagQueueIgnoreTeam    = "ignore-team"
@@ -82,7 +83,8 @@ func newReviewQueueCmd() *cobra.Command {
 	f.Duration(flagQueueStaleAfter, 60*24*time.Hour, "fold pull requests idle longer than this into one line; 0 folds nothing")
 	f.BoolP(flagQueueVerbose, "v", false, "report progress on stderr")
 	f.Bool(flagQueueShowReasons, false, "say why each pull request is the team's, for checking the filter")
-	f.String(flagQueueJiraURL, "", "Jira base to link issue keys to, e.g. https://example.atlassian.net/browse (default: roz's jira_base_url)")
+	f.String(flagQueueJiraURL, "", "Jira base to link Jira keys to, e.g. https://example.atlassian.net/browse (default: roz's jira_base_url)")
+	f.String(flagQueueIssueTracker, reviewqueue.TrackerJira, "tracker a bare ABC-123 in a title belongs to: jira, linear or github (github reads no bare keys); links in the body name their own tracker")
 	f.String(flagQueueTable, "simple", `with --format blocks: "simple" tables, or "data" for Slack's paginated, sortable data tables`)
 	f.Int(flagQueuePageSize, 10, "rows per page in a data table")
 	f.StringSlice(flagQueueIgnoreTeam, nil, "team never to show as waited on, org/slug (repeatable)")
@@ -110,6 +112,10 @@ func runReviewQueue(cmd *cobra.Command, _ []string) error {
 	format, _ := f.GetString(flagQueueFormat)
 	showReasons, _ := f.GetBool(flagQueueShowReasons)
 	jiraURL, _ := f.GetString(flagQueueJiraURL)
+	issueTracker, _ := f.GetString(flagQueueIssueTracker)
+	if err := reviewqueue.ValidateIssueTracker(issueTracker); err != nil {
+		return fmt.Errorf("--%s: %w", flagQueueIssueTracker, err)
+	}
 	table, _ := f.GetString(flagQueueTable)
 	pageSize, _ := f.GetInt(flagQueuePageSize)
 	ignoreRefs, _ := f.GetStringSlice(flagQueueIgnoreTeam)
@@ -158,16 +164,17 @@ func runReviewQueue(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("--post needs a Slack incoming webhook URL in %s", envSlackWebhook)
 	}
 
-	jira, err := jiraSettings(cmd, jiraURL)
+	issues, err := issueSettings(cmd, jiraURL)
 	if err != nil {
 		return err
 	}
-	logf("Jira: base %q, projects %v", jira.base, jira.prefixes)
+	logf("Issues: bare keys are %s; Jira base %q, Linear workspace %q, projects %v",
+		issueTracker, issues.jiraBase, issues.linearWorkspace, issues.prefixes)
 
 	ctx := cmd.Context()
 	gh := github.New()
 	cfg := reviewqueue.Config{
-		Team: team, MaxRuleOwners: maxRuleOwners, JiraPrefixes: jira.prefixes, IgnoreTeams: ignore,
+		Team: team, MaxRuleOwners: maxRuleOwners, IssueTracker: issueTracker, IssuePrefixes: issues.prefixes, IgnoreTeams: ignore,
 		IncludeMemberAuthored: slices.Contains(sections, reviewqueue.SectionMemberAuthored),
 		PreferredReviewers:    preferred,
 	}
@@ -175,7 +182,8 @@ func runReviewQueue(cmd *cobra.Command, _ []string) error {
 	var message, diagnostics strings.Builder
 	var blocks []any
 	opts := reviewqueue.Options{
-		Now: time.Now(), StaleAfter: staleAfter, ShowReasons: showReasons, JiraURL: jira.base,
+		Now: time.Now(), StaleAfter: staleAfter, ShowReasons: showReasons,
+		JiraURL: issues.jiraBase, LinearWorkspace: issues.linearWorkspace,
 		DataTables: table == "data", PageSize: pageSize,
 		SLOWarn: sloWarn, SLOBreach: sloBreach, Sections: sections,
 	}
@@ -226,15 +234,17 @@ func runReviewQueue(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-type jiraConfig struct {
-	base     string
-	prefixes []string
+type issueConfig struct {
+	jiraBase        string
+	linearWorkspace string
+	prefixes        []string
 }
 
-// jiraSettings resolves where Jira keys link and which projects count, the
-// way the rendered pages do: roz's config, then ROZ_JIRA_BASE_URL and
-// ROZ_JIRA_PREFIXES, then --jira-url. A database that isn't there is not an
-// error -- the queue needs nothing else from it -- it just means no config.
+// issueSettings resolves where Jira and Linear keys link and which projects
+// count, the way the rendered pages do: roz's config, then
+// ROZ_JIRA_BASE_URL, ROZ_JIRA_PREFIXES and ROZ_LINEAR_WORKSPACE, then
+// --jira-url. A database that isn't there is not an error -- the queue needs
+// nothing else from it -- it just means no config.
 // sectionList names every section for the flag's help.
 func sectionList() string {
 	var names []string
@@ -244,28 +254,36 @@ func sectionList() string {
 	return strings.Join(names, ", ")
 }
 
-func jiraSettings(cmd *cobra.Command, override string) (jiraConfig, error) {
-	var resolved jiraConfig
+func issueSettings(cmd *cobra.Command, override string) (issueConfig, error) {
+	var resolved issueConfig
 	if st, err := openStore(cmd); err == nil {
 		defer st.Close()
 		s, err := pageSettings(cmd.Context(), st)
 		if err != nil {
-			return jiraConfig{}, err
+			return issueConfig{}, err
 		}
-		resolved = jiraConfig{base: s.jiraBase, prefixes: s.jiraPrefixes}
+		resolved = issueConfig{jiraBase: s.jiraBase, linearWorkspace: s.linearWorkspace, prefixes: s.jiraPrefixes}
 	} else {
 		if v := os.Getenv("ROZ_JIRA_BASE_URL"); v != "" {
-			resolved.base = v
+			resolved.jiraBase = v
 		}
 		if v := os.Getenv("ROZ_JIRA_PREFIXES"); v != "" {
 			resolved.prefixes = splitPrefixes(v)
 		}
+		if v := os.Getenv("ROZ_LINEAR_WORKSPACE"); v != "" {
+			resolved.linearWorkspace = v
+		}
 	}
 	if override != "" {
 		if err := store.ValidateJiraBaseURL(override); err != nil {
-			return jiraConfig{}, err
+			return issueConfig{}, err
 		}
-		resolved.base = override
+		resolved.jiraBase = override
+	}
+	if resolved.linearWorkspace != "" {
+		if err := store.ValidateLinearWorkspace(resolved.linearWorkspace); err != nil {
+			return issueConfig{}, err
+		}
 	}
 	return resolved, nil
 }

@@ -24,7 +24,7 @@ type Source interface {
 // queue from them.
 //
 // cfg needs only the caller's choices: Team, and optionally MaxRuleOwners,
-// JiraPrefixes and IgnoreTeams. Build fills in Members, TeamMembers and
+// IssueTracker, IssuePrefixes and IgnoreTeams. Build fills in Members, TeamMembers and
 // Branches from src. logf, which may be nil, hears about each read.
 func Build(ctx context.Context, src Source, repo string, cfg Config, logf func(format string, args ...any)) ([]Item, []Skipped, error) {
 	if logf == nil {

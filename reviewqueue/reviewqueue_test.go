@@ -463,24 +463,89 @@ func TestSections(t *testing.T) {
 	}
 }
 
-func TestJiraKeys(t *testing.T) {
+func TestIssueRefs(t *testing.T) {
 	p := pr(1, func(p *github.OpenPR) {
-		p.Title = "[CDSS-1172] fix UTF-8 handling, see ABC-9"
-		p.Body = "Fixes: https://example.atlassian.net/browse/CDSS-1919\nAlso CDSS-1172 and SHA-256.\nhttps://issues.apache.org/jira/browse/CASSANDRA-123"
+		p.Title = "[CDSS-1172] fix UTF-8 handling, see ABC-9 (#42)"
+		p.Body = "Fixes: https://example.atlassian.net/browse/CDSS-1919\nAlso CDSS-1172 and SHA-256, and #7.\n" +
+			"https://issues.apache.org/jira/browse/CASSANDRA-123\n" +
+			"https://linear.app/acme/issue/CDSS-12\n" +
+			"https://github.com/other/lib/issues/9 https://evil.example/linear.app/x/issue/CDSS-99"
+		p.ClosingIssues = []string{"owner/repo#5"}
 	})
+	refs := func(rs ...string) []string { return rs }
 	for _, tc := range []struct {
 		name     string
+		tracker  string
 		prefixes []string
 		want     []string
 	}{
-		{name: "any project but the standards", want: []string{"CDSS-1172", "ABC-9", "CDSS-1919", "CASSANDRA-123"}},
-		{name: "configured projects only", prefixes: []string{"cdss"}, want: []string{"CDSS-1172", "CDSS-1919"}},
+		{name: "bare keys default to Jira", want: refs(
+			"jira:CDSS-1172", "jira:ABC-9", "jira:CDSS-1919", "jira:CASSANDRA-123",
+			"linear:CDSS-12", "github:other/lib#9", "github:owner/repo#5")},
+		{name: "bare keys as Linear; links keep their own tracker", tracker: TrackerLinear, want: refs(
+			"linear:CDSS-1172", "linear:ABC-9", "jira:CDSS-1919", "jira:CASSANDRA-123",
+			"linear:CDSS-12", "github:other/lib#9", "github:owner/repo#5")},
+		{name: "GitHub reads no bare keys", tracker: TrackerGitHub, want: refs(
+			"jira:CDSS-1919", "jira:CASSANDRA-123", "linear:CDSS-12", "github:other/lib#9", "github:owner/repo#5")},
+		{name: "prefixes filter keys, not GitHub issues", prefixes: []string{"cdss"}, want: refs(
+			"jira:CDSS-1172", "jira:CDSS-1919", "linear:CDSS-12", "github:other/lib#9", "github:owner/repo#5")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := JiraKeys(p, tc.prefixes); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			var got []string
+			for _, r := range IssueRefs(p, tc.tracker, tc.prefixes) {
+				got = append(got, r.Tracker+":"+r.Key)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The same key in two trackers is two issues.
+func TestIssueRefsKeepTrackersApart(t *testing.T) {
+	p := pr(1, func(p *github.OpenPR) {
+		p.Title = "ABC-1: thing"
+		p.Body = "https://linear.app/acme/issue/ABC-1"
+	})
+	got := IssueRefs(p, TrackerJira, nil)
+	if len(got) != 2 || got[0].Tracker != TrackerJira || got[1].Tracker != TrackerLinear {
+		t.Errorf("got %+v, want jira:ABC-1 then linear:ABC-1", got)
+	}
+}
+
+func TestIssueLinks(t *testing.T) {
+	opts := Options{JiraURL: "https://example.atlassian.net/browse/", LinearWorkspace: "acme"}
+	for _, tc := range []struct {
+		ref        IssueRef
+		opts       Options
+		text, link string
+	}{
+		{IssueRef{Tracker: TrackerJira, Key: "ABC-1"}, opts, "ABC-1", "https://example.atlassian.net/browse/ABC-1"},
+		{IssueRef{Tracker: TrackerJira, Key: "ABC-1"}, Options{}, "ABC-1", ""},
+		{IssueRef{Tracker: TrackerLinear, Key: "ABC-1"}, opts, "ABC-1", "https://linear.app/acme/issue/ABC-1"},
+		{IssueRef{Tracker: TrackerLinear, Key: "ABC-1"}, Options{}, "ABC-1", ""},
+		// A link from the body names its own workspace, whatever is configured.
+		{IssueRef{Tracker: TrackerLinear, Key: "ABC-1", URL: "https://linear.app/other/issue/ABC-1"}, opts, "ABC-1", "https://linear.app/other/issue/ABC-1"},
+		{githubRef("owner/repo#5"), Options{}, "#5", "https://github.com/owner/repo/issues/5"},
+		{githubRef("other/lib#9"), Options{}, "other/lib#9", "https://github.com/other/lib/issues/9"},
+	} {
+		if text := issueText(tc.ref, "owner/repo#1"); text != tc.text {
+			t.Errorf("%+v: text %q, want %q", tc.ref, text, tc.text)
+		}
+		if link := tc.opts.issueLink(tc.ref); link != tc.link {
+			t.Errorf("%+v: link %q, want %q", tc.ref, link, tc.link)
+		}
+	}
+}
+
+// A cell mixing a linkable reference with one that has nowhere to go shows
+// the second as text rather than as a link to nowhere.
+func TestIssueCellMixesLinksAndText(t *testing.T) {
+	cell := issueCell([]IssueRef{{Tracker: TrackerJira, Key: "ABC-1"}, githubRef("owner/repo#5")}, "owner/repo#1", Options{})
+	got := fmt.Sprint(cell)
+	if !strings.Contains(got, "text:ABC-1 type:text") || !strings.Contains(got, "url:https://github.com/owner/repo/issues/5") {
+		t.Errorf("got %s", got)
 	}
 }
 
@@ -518,7 +583,7 @@ func TestFormat(t *testing.T) {
 			WaitingOn: []string{"@bob"},
 			Why:       "review requested",
 			Section:   sec,
-			Jira:      []string{"ABC-1"},
+			Issues:    []IssueRef{{Tracker: TrackerJira, Key: "ABC-1"}},
 		}
 	}
 	items := []Item{
@@ -581,7 +646,7 @@ func TestBlocks(t *testing.T) {
 			p.IdleSince = now.Add(-3 * time.Hour)
 		}),
 		Reasons: []string{"owns storage/engine.go"}, WaitingOn: []string{"@bob"},
-		Why: "review requested", Section: OnMember, Jira: []string{"ABC-1", "ABC-2"},
+		Why: "review requested", Section: OnMember, Issues: []IssueRef{{Tracker: TrackerJira, Key: "ABC-1"}, {Tracker: TrackerJira, Key: "ABC-2"}},
 	}, {
 		PR: pr(2, func(p *github.OpenPR) {
 			p.Key, p.URL, p.Title = "org/repo#102", "https://example.com/102", "no ticket"
@@ -643,7 +708,7 @@ func TestDataTables(t *testing.T) {
 		`"caption":"Waiting on a member of @org/storage (1)"`,
 		`"page_size":10`,
 		`{"text":"2d","type":"raw_number","value":50}`,
-		`{"text":"Pull request","type":"raw_text"},{"text":"Jira","type":"raw_text"},{"text":"Waiting on","type":"raw_text"},{"text":"Idle","type":"raw_text"}`,
+		`{"text":"Pull request","type":"raw_text"},{"text":"Issue","type":"raw_text"},{"text":"Waiting on","type":"raw_text"},{"text":"Idle","type":"raw_text"}`,
 		`{"text":"#101","type":"link","url":"https://example.com/101"},{"text":" a change (@carol)","type":"text"}`,
 		`{"text":"@bob (review requested)","type":"raw_text"}`,
 	} {

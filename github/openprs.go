@@ -63,6 +63,10 @@ type OpenPR struct {
 	// it took.
 	Files []string
 
+	// ClosingIssues are the issues GitHub will close when this merges, keyed
+	// owner/repo#number.
+	ClosingIssues []string
+
 	// LastActor and LastActivity are the most recent commit, review or
 	// comment, for when nothing else says who has the next move.
 	LastActor    string
@@ -250,6 +254,14 @@ type wireOpenPR struct {
 			Author    *wireActor `json:"author"`
 		} `json:"nodes"`
 	} `json:"comments"`
+	ClosingIssuesReferences struct {
+		Nodes []struct {
+			Number     int64 `json:"number"`
+			Repository struct {
+				NameWithOwner string `json:"nameWithOwner"`
+			} `json:"repository"`
+		} `json:"nodes"`
+	} `json:"closingIssuesReferences"`
 	ReviewThreads struct {
 		Nodes []struct {
 			IsResolved bool `json:"isResolved"`
@@ -302,6 +314,7 @@ func (c *Client) openPRPage(ctx context.Context, owner, name, after string) ([]O
         comments(last: 50) { nodes { createdAt author { login __typename } } }
         timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], last: 1) { nodes { ... on ReadyForReviewEvent { createdAt } } }
         reviewThreads(last: 100) { nodes { isResolved comments(last: 1) { nodes { author { login __typename } } } } }
+        closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } } }
         files(first: %d) {
           pageInfo { hasNextPage endCursor }
           nodes { path }
@@ -384,6 +397,11 @@ func (w wireOpenPR) decode(owner, name string) OpenPR {
 	}
 	if w.Author != nil {
 		pr.Author = w.Author.Login
+	}
+	for _, n := range w.ClosingIssuesReferences.Nodes {
+		if n.Repository.NameWithOwner != "" && n.Number > 0 {
+			pr.ClosingIssues = append(pr.ClosingIssues, fmt.Sprintf("%s#%d", n.Repository.NameWithOwner, n.Number))
+		}
 	}
 	for _, n := range w.ReviewRequests.Nodes {
 		switch r := n.RequestedReviewer; {

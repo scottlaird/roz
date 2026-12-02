@@ -40,9 +40,15 @@ type Config struct {
 	// rule listing the team among many is a catch-all, not a claim. Zero
 	// means no limit.
 	MaxRuleOwners int
-	// JiraPrefixes restricts Jira keys to these projects. Empty accepts any
-	// key-shaped string that isn't a known standard.
-	JiraPrefixes []string
+	// IssueTracker is the tracker a bare ABC-123 in a title belongs to:
+	// TrackerJira, TrackerLinear or TrackerGitHub. Jira and Linear keys share
+	// that shape, so it can't be inferred from the key. Empty means Jira.
+	// With TrackerGitHub a bare key is not an issue reference at all.
+	IssueTracker string
+	// IssuePrefixes restricts ABC-123 keys, bare or in a Jira or Linear link,
+	// to these projects. Empty accepts any key-shaped string that isn't a
+	// known standard.
+	IssuePrefixes []string
 	// Branches is every open pull request in the repository, drafts and
 	// approved ones included, for finding stacks. Nil means no stack
 	// checking.
@@ -96,8 +102,8 @@ type Item struct {
 	WaitingOn []string
 	Why       string
 	Section   Section
-	// Jira is the issue keys the pull request refers to.
-	Jira []string
+	// Issues are the issues the pull request refers to, in any tracker.
+	Issues []IssueRef
 	// StackedOn is the chain of open pull requests this one is built on,
 	// nearest first. Empty when it targets a branch no open pull request
 	// owns.
@@ -167,7 +173,7 @@ func Select(prs []github.OpenPR, owners map[string]*codeowners.File, cfg Config)
 		items = append(items, Item{
 			PR: pr, Reasons: reasons, WaitingOn: waitingOn, Why: why,
 			Section:  section(pr, waitingOn, why, cfg.Team, members),
-			Jira:     JiraKeys(pr, cfg.JiraPrefixes),
+			Issues:   IssueRefs(pr, cfg.IssueTracker, cfg.IssuePrefixes),
 			ByMember: byMember, AuthoredOnly: authoredOnly,
 		})
 		it := &items[len(items)-1]
@@ -698,23 +704,62 @@ func responders(pr github.OpenPR) []string {
 	return out
 }
 
-// Jira keys are read from the title, where a bare key is the convention, and
-// from issue links in the body. A bare key in the body is too often something
-// else to trust, and even in a title a few standards look like keys.
-var (
-	jiraInTitle = regexp.MustCompile(`\b([A-Z][A-Z0-9]+)-[0-9]+\b`)
-	jiraInBody  = regexp.MustCompile(`/browse/(([A-Z][A-Z0-9]+)-[0-9]+)\b`)
+// Trackers an issue reference can belong to.
+const (
+	TrackerJira   = "jira"
+	TrackerLinear = "linear"
+	TrackerGitHub = "github"
+)
 
-	notJira = map[string]bool{
+// ValidateIssueTracker refuses a tracker IssueRefs doesn't know. Empty is
+// accepted and means Jira.
+func ValidateIssueTracker(tracker string) error {
+	switch tracker {
+	case "", TrackerJira, TrackerLinear, TrackerGitHub:
+		return nil
+	}
+	return fmt.Errorf("issue tracker %q is not one of %s, %s or %s", tracker, TrackerJira, TrackerLinear, TrackerGitHub)
+}
+
+// IssueRef is one issue a pull request refers to.
+//
+// URL is set only when the reference itself said where the issue lives -- a
+// Linear link names its workspace, a GitHub issue its repository -- and is
+// always rebuilt from those parts rather than copied, so a link in a pull
+// request body can't send a reader somewhere else. Otherwise Options supplies
+// the base, and with no base the key shows as text.
+type IssueRef struct {
+	Tracker string
+	Key     string
+	URL     string
+}
+
+// Issue keys are read from the title, where a bare key is the convention, and
+// from links in the body. A bare key in the body is too often something else
+// to trust, and even in a title a few standards look like keys. A bare #123 is
+// never read: it is more often a pull request or a list item than an issue,
+// and GitHub's own closing references cover the issues that matter.
+var (
+	keyInTitle   = regexp.MustCompile(`\b([A-Z][A-Z0-9]+)-[0-9]+\b`)
+	jiraInBody   = regexp.MustCompile(`/browse/(([A-Z][A-Z0-9]+)-[0-9]+)\b`)
+	linearInBody = regexp.MustCompile(`\bhttps://linear\.app/([a-z0-9][a-z0-9-]*)/issue/(([A-Z][A-Z0-9]+)-[0-9]+)\b`)
+	githubInBody = regexp.MustCompile(`\bhttps://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/issues/([0-9]+)\b`)
+
+	notKey = map[string]bool{
 		"AES": true, "CVE": true, "HTTP": true, "ISO": true, "MD": true,
 		"RFC": true, "SHA": true, "SSL": true, "TLS": true, "UTF": true,
 	}
 )
 
-// JiraKeys returns the issue keys a pull request refers to, title first, each
-// once. With prefixes, only keys in those projects count: a configured list
-// is a better filter than any guess at what isn't a project.
-func JiraKeys(pr github.OpenPR, prefixes []string) []string {
+// IssueRefs returns the issues a pull request refers to, each once: bare
+// title keys first, as tracker says, then links in the body and the issues
+// GitHub will close, which name their own tracker whatever tracker is. With
+// prefixes, only ABC-123 keys in those projects count: a configured list is
+// a better filter than any guess at what isn't a project.
+func IssueRefs(pr github.OpenPR, tracker string, prefixes []string) []IssueRef {
+	if tracker == "" {
+		tracker = TrackerJira
+	}
 	allowed := map[string]bool{}
 	for _, p := range prefixes {
 		allowed[strings.ToUpper(p)] = true
@@ -723,24 +768,69 @@ func JiraKeys(pr github.OpenPR, prefixes []string) []string {
 		if len(allowed) > 0 {
 			return allowed[project]
 		}
-		return !notJira[project]
+		return !notKey[project]
 	}
 
-	var keys []string
+	var refs []IssueRef
 	seen := map[string]bool{}
-	add := func(key, project string) {
-		if wanted(project) && !seen[key] {
-			seen[key] = true
-			keys = append(keys, key)
+	add := func(ref IssueRef) {
+		id := ref.Tracker + ":" + ref.Key
+		if !seen[id] {
+			seen[id] = true
+			refs = append(refs, ref)
 		}
 	}
-	for _, m := range jiraInTitle.FindAllStringSubmatch(pr.Title, -1) {
-		add(m[0], m[1])
+	if tracker != TrackerGitHub {
+		for _, m := range keyInTitle.FindAllStringSubmatch(pr.Title, -1) {
+			if wanted(m[1]) {
+				add(IssueRef{Tracker: tracker, Key: m[0]})
+			}
+		}
 	}
 	for _, m := range jiraInBody.FindAllStringSubmatch(pr.Body, -1) {
-		add(m[1], m[2])
+		if wanted(m[2]) {
+			add(IssueRef{Tracker: TrackerJira, Key: m[1]})
+		}
 	}
-	return keys
+	for _, m := range linearInBody.FindAllStringSubmatch(pr.Body, -1) {
+		if wanted(m[3]) {
+			add(IssueRef{Tracker: TrackerLinear, Key: m[2], URL: linearURL(m[1], m[2])})
+		}
+	}
+	for _, m := range githubInBody.FindAllStringSubmatch(pr.Body, -1) {
+		add(githubRef(m[1] + "#" + m[2]))
+	}
+	for _, key := range pr.ClosingIssues {
+		add(githubRef(key))
+	}
+	return refs
+}
+
+func linearURL(workspace, key string) string {
+	return "https://linear.app/" + workspace + "/issue/" + key
+}
+
+// githubRef is a GitHub issue keyed owner/repo#number, with the URL it has
+// on github.com.
+func githubRef(key string) IssueRef {
+	ref := IssueRef{Tracker: TrackerGitHub, Key: key}
+	if repo, number, ok := strings.Cut(key, "#"); ok && repo != "" && number != "" {
+		ref.URL = "https://github.com/" + repo + "/issues/" + number
+	}
+	return ref
+}
+
+// issueText is how a reference reads: its key, except that a GitHub issue in
+// the pull request's own repository is just #number.
+func issueText(ref IssueRef, prKey string) string {
+	if ref.Tracker != TrackerGitHub {
+		return ref.Key
+	}
+	repo, number, _ := strings.Cut(ref.Key, "#")
+	if prRepo, _, _ := strings.Cut(prKey, "#"); strings.EqualFold(repo, prRepo) {
+		return "#" + number
+	}
+	return ref.Key
 }
 
 // Options controls rendering.
@@ -752,10 +842,14 @@ type Options struct {
 	// ShowReasons adds why each pull request is the team's. Mostly for
 	// checking the filter.
 	ShowReasons bool
-	// JiraURL is the base a key is appended to, as roz's jira_base_url
-	// holds it: https://example.atlassian.net/browse. Empty shows keys
-	// without links.
+	// JiraURL is the base a Jira key is appended to, as roz's
+	// jira_base_url holds it: https://example.atlassian.net/browse. Empty
+	// shows Jira keys without links.
 	JiraURL string
+	// LinearWorkspace is the Linear workspace's URL name, as in
+	// https://linear.app/<workspace>/issue/ABC-12, for Linear keys that
+	// didn't come with a link of their own. Empty shows them without links.
+	LinearWorkspace string
 	// DataTables renders each section as a paginated, sortable data_table
 	// block rather than a plain table.
 	DataTables bool
@@ -794,11 +888,22 @@ func (o Options) idleText(since time.Time) string {
 	return o.sloMark(o.Now.Sub(since)) + age(since, o.Now)
 }
 
-func (o Options) jiraLink(key string) string {
-	if o.JiraURL == "" {
-		return ""
+// issueLink is where a reference points, or empty when nothing says.
+func (o Options) issueLink(ref IssueRef) string {
+	if ref.URL != "" {
+		return ref.URL
 	}
-	return strings.TrimRight(o.JiraURL, "/") + "/" + key
+	switch ref.Tracker {
+	case TrackerJira:
+		if o.JiraURL != "" {
+			return strings.TrimRight(o.JiraURL, "/") + "/" + ref.Key
+		}
+	case TrackerLinear:
+		if o.LinearWorkspace != "" {
+			return linearURL(o.LinearWorkspace, ref.Key)
+		}
+	}
+	return ""
 }
 
 func titleWithAuthor(pr github.OpenPR) string {
@@ -821,11 +926,12 @@ func Format(repo string, team codeowners.Owner, items []Item, opts Options) stri
 		fmt.Fprintf(&b, "\n*%s* (%d)\n", g.title, len(g.items))
 		for _, it := range g.items {
 			fmt.Fprintf(&b, "• %s %s", link(it.PR, opts), escape(titleWithAuthor(it.PR)))
-			for _, k := range it.Jira {
-				if url := opts.jiraLink(k); url != "" {
-					fmt.Fprintf(&b, " <%s|%s>", escape(url), k)
+			for _, ref := range it.Issues {
+				text := escape(issueText(ref, it.PR.Key))
+				if url := opts.issueLink(ref); url != "" {
+					fmt.Fprintf(&b, " <%s|%s>", escape(url), text)
 				} else {
-					fmt.Fprintf(&b, " %s", k)
+					fmt.Fprintf(&b, " %s", text)
 				}
 			}
 			since := idleSince(it.PR)
@@ -1116,7 +1222,7 @@ func Blocks(repo string, team codeowners.Owner, items []Item, opts Options) map[
 // evenly, so every column taken from the title's share shows. The number and
 // title therefore share one cell, and why goes in brackets after who.
 func tableRows(items []Item, opts Options) [][]any {
-	header := []any{rawCell("Pull request"), rawCell("Jira"), rawCell("Waiting on"), rawCell("Idle")}
+	header := []any{rawCell("Pull request"), rawCell("Issue"), rawCell("Waiting on"), rawCell("Idle")}
 	if opts.ShowReasons {
 		header = append(header, rawCell("Ours because"))
 	}
@@ -1125,7 +1231,7 @@ func tableRows(items []Item, opts Options) [][]any {
 		number := prNumber(it.PR.Key, opts)
 		row := []any{
 			prCell(it, number, opts),
-			jiraCell(it.Jira, opts),
+			issueCell(it.Issues, it.PR.Key, opts),
 			rawCell(fmt.Sprintf("%s (%s)", strings.Join(it.WaitingOn, ", "), it.Why)),
 			idleCell(idleSince(it.PR), opts),
 		}
@@ -1188,18 +1294,24 @@ func idleCell(since time.Time, opts Options) map[string]any {
 	return map[string]any{"type": "raw_number", "value": int(opts.Now.Sub(since).Hours()), "text": text}
 }
 
-// jiraCell links each key when there is a Jira base to link to. A table cell
-// can't be empty, so a pull request with no key gets a dash.
-func jiraCell(keys []string, opts Options) map[string]any {
-	if len(keys) == 0 {
+// issueCell links each reference that has somewhere to link to. A table cell
+// can't be empty, so a pull request with no reference gets a dash.
+func issueCell(refs []IssueRef, prKey string, opts Options) map[string]any {
+	if len(refs) == 0 {
 		return rawCell("–")
 	}
-	if opts.JiraURL == "" {
-		return rawCell(strings.Join(keys, ", "))
+	links := make([]cellLink, len(refs))
+	linked := false
+	for i, ref := range refs {
+		links[i] = cellLink{url: opts.issueLink(ref), text: issueText(ref, prKey)}
+		linked = linked || links[i].url != ""
 	}
-	links := make([]cellLink, len(keys))
-	for i, k := range keys {
-		links[i] = cellLink{url: opts.jiraLink(k), text: k}
+	if !linked {
+		texts := make([]string, len(links))
+		for i, l := range links {
+			texts[i] = l.text
+		}
+		return rawCell(strings.Join(texts, ", "))
 	}
 	return linksCell(links)
 }
@@ -1212,12 +1324,17 @@ func rawCell(text string) map[string]any {
 	return map[string]any{"type": "raw_text", "text": text}
 }
 
-// linksCell is a rich-text cell of links separated by commas.
+// linksCell is a rich-text cell of links separated by commas. One without a
+// URL is plain text.
 func linksCell(links []cellLink) map[string]any {
 	var elements []any
 	for i, l := range links {
 		if i > 0 {
 			elements = append(elements, map[string]any{"type": "text", "text": ", "})
+		}
+		if l.url == "" {
+			elements = append(elements, map[string]any{"type": "text", "text": l.text})
+			continue
 		}
 		elements = append(elements, map[string]any{"type": "link", "url": l.url, "text": l.text})
 	}

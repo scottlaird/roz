@@ -502,15 +502,36 @@ func TestIssueRefs(t *testing.T) {
 	}
 }
 
-// The same key in two trackers is two issues.
-func TestIssueRefsKeepTrackersApart(t *testing.T) {
-	p := pr(1, func(p *github.OpenPR) {
-		p.Title = "ABC-1: thing"
-		p.Body = "https://linear.app/acme/issue/ABC-1"
-	})
-	got := IssueRefs(p, TrackerJira, nil)
-	if len(got) != 2 || got[0].Tracker != TrackerJira || got[1].Tracker != TrackerLinear {
-		t.Errorf("got %+v, want jira:ABC-1 then linear:ABC-1", got)
+// A body link says which tracker a title key belongs to, so the key isn't
+// also reported under the default tracker, where it may be another issue.
+func TestIssueRefsTitleKeyFollowsBodyLink(t *testing.T) {
+	for _, tc := range []struct {
+		name, title, body string
+		want              []string
+	}{
+		{name: "link decides the tracker",
+			title: "ABC-1: thing", body: "Fixes: https://example.atlassian.net/browse/ABC-1",
+			want: []string{"jira:ABC-1"}},
+		{name: "keeps the title's position",
+			title: "ABC-2: thing", body: "https://linear.app/acme/issue/XYZ-9\nhttps://example.atlassian.net/browse/ABC-2",
+			want: []string{"jira:ABC-2", "linear:XYZ-9"}},
+		{name: "linked in both trackers is two issues, and no third",
+			title: "ABC-1: thing", body: "https://example.atlassian.net/browse/ABC-1 https://linear.app/acme/issue/ABC-1",
+			want: []string{"jira:ABC-1", "linear:ABC-1"}},
+		{name: "unlinked key keeps the default",
+			title: "ABC-1: thing", body: "https://example.atlassian.net/browse/ABC-10",
+			want: []string{"linear:ABC-1", "jira:ABC-10"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := pr(1, func(p *github.OpenPR) { p.Title, p.Body = tc.title, tc.body })
+			var got []string
+			for _, r := range IssueRefs(p, TrackerLinear, nil) {
+				got = append(got, r.Tracker+":"+r.Key)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -752,10 +752,13 @@ var (
 )
 
 // IssueRefs returns the issues a pull request refers to, each once: bare
-// title keys first, as tracker says, then links in the body and the issues
-// GitHub will close, which name their own tracker whatever tracker is. With
-// prefixes, only ABC-123 keys in those projects count: a configured list is
-// a better filter than any guess at what isn't a project.
+// title keys first, then links in the body and the issues GitHub will close,
+// which name their own tracker whatever tracker is. A title key belongs to
+// tracker unless the body links the same key, in which case the link says
+// where it lives: trackers can share project keys, and during a move between
+// them the same number may be a different issue in each. With prefixes, only
+// ABC-123 keys in those projects count: a configured list is a better filter
+// than any guess at what isn't a project.
 func IssueRefs(pr github.OpenPR, tracker string, prefixes []string) []IssueRef {
 	if tracker == "" {
 		tracker = TrackerJira
@@ -780,22 +783,36 @@ func IssueRefs(pr github.OpenPR, tracker string, prefixes []string) []IssueRef {
 			refs = append(refs, ref)
 		}
 	}
-	if tracker != TrackerGitHub {
-		for _, m := range keyInTitle.FindAllStringSubmatch(pr.Title, -1) {
-			if wanted(m[1]) {
-				add(IssueRef{Tracker: tracker, Key: m[0]})
-			}
-		}
-	}
+	var linked []IssueRef
 	for _, m := range jiraInBody.FindAllStringSubmatch(pr.Body, -1) {
 		if wanted(m[2]) {
-			add(IssueRef{Tracker: TrackerJira, Key: m[1]})
+			linked = append(linked, IssueRef{Tracker: TrackerJira, Key: m[1]})
 		}
 	}
 	for _, m := range linearInBody.FindAllStringSubmatch(pr.Body, -1) {
 		if wanted(m[3]) {
-			add(IssueRef{Tracker: TrackerLinear, Key: m[2], URL: linearURL(m[1], m[2])})
+			linked = append(linked, IssueRef{Tracker: TrackerLinear, Key: m[2], URL: linearURL(m[1], m[2])})
 		}
+	}
+	if tracker != TrackerGitHub {
+		for _, m := range keyInTitle.FindAllStringSubmatch(pr.Title, -1) {
+			if !wanted(m[1]) {
+				continue
+			}
+			found := false
+			for _, ref := range linked {
+				if ref.Key == m[0] {
+					add(ref)
+					found = true
+				}
+			}
+			if !found {
+				add(IssueRef{Tracker: tracker, Key: m[0]})
+			}
+		}
+	}
+	for _, ref := range linked {
+		add(ref)
 	}
 	for _, m := range githubInBody.FindAllStringSubmatch(pr.Body, -1) {
 		add(githubRef(m[1] + "#" + m[2]))

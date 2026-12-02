@@ -401,8 +401,11 @@ one command. Both are logged as `sync:slack-manual` and `sync:jira-manual`, so
 the log never claims an integration reported something typed in by hand.
 
 An issue is identified by its tracker and that tracker's own key, written
-together: `jira:CDSS-1744`, `github:owner/repo#123`. `--tracker` defaults to
-`jira`, which has no integration and so is observed by hand; GitHub issues are
+together: `jira:CDSS-1744`, `linear:ENG-123`, `github:owner/repo#123`. Without
+`--tracker`, a key shaped like `owner/repo#123` is GitHub's and any other key is
+Linear's. Jira and Linear keys share one shape, and the same key can exist in
+both after a migration, so a Jira issue has to be named with `--tracker jira`.
+Jira and Linear have no integration and are observed by hand; GitHub issues are
 read by `roz sync`, below:
 
 ```console

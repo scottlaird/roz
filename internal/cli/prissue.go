@@ -74,11 +74,12 @@ func runPRIssueLink(cmd *cobra.Command, prID string, link bool) error {
 	if err != nil {
 		return err
 	}
-	tracker, err := cmd.Flags().GetString(flagTracker)
+	resolver, err := newTrackerResolver(cmd)
 	if err != nil {
 		return err
 	}
-	if err := store.ValidateTracker(tracker); err != nil {
+	tracker, err := resolver.For(key)
+	if err != nil {
 		return err
 	}
 

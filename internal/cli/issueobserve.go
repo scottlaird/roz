@@ -44,7 +44,8 @@ func newIssueObserveCmd() *cobra.Command {
 			"  roz issue observe --feed - <<'JSON'\n" +
 			"  [{\"key\":\"CDSS-1744\",\"status\":\"In Progress\",\"assignee\":\"scott\"}]\n" +
 			"  JSON\n\n" +
-			"An entry may name its own tracker; without one it takes --tracker.\n\n" +
+			"An entry may name its own tracker; without one it takes --tracker, or,\n" +
+			"with that unset too, the tracker its key resolves to.\n\n" +
 			"A field not given is left alone, because absence is not a fact. A field\n" +
 			"given as empty is a fact — an unassigned issue — and clears the column.\n\n" +
 			"This writes observed columns, which a person is normally not allowed to\n" +
@@ -75,29 +76,14 @@ func addObserveFlags(cmd *cobra.Command) {
 	f.String(flagFeed, "", "read observations as JSON from a file, or - for stdin")
 }
 
-// addTrackerFlag registers --tracker where a command needs one.
-//
-// Defaulted to jira rather than required, because most issues recorded so far
-// are Jira ones and existing invocations pass no flag. Linear and GitHub keys
-// need it said: a Linear key is shaped like a Jira one, so the default cannot
-// be inferred from the key.
-func addTrackerFlag(cmd *cobra.Command) {
-	cmd.Flags().String(flagTracker, store.TrackerJira,
-		"which tracker the key belongs to: "+store.TrackerList())
-}
-
 func runIssueObserve(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 
-	tracker, err := cmd.Flags().GetString(flagTracker)
+	resolver, err := newTrackerResolver(cmd)
 	if err != nil {
 		return err
 	}
-	if err := store.ValidateTracker(tracker); err != nil {
-		return err
-	}
-
-	observations, err := issueObservations(cmd, args, tracker)
+	observations, err := issueObservations(cmd, args, resolver)
 	if err != nil {
 		return err
 	}
@@ -111,14 +97,19 @@ func runIssueObserve(cmd *cobra.Command, args []string) error {
 	// The actor is fixed by the command rather than taken from a flag: this
 	// is one of two places a person may write observed columns, and it should
 	// be reachable only on purpose. One actor per tracker, so the log never
-	// says jira about something read from GitHub.
-	actor, err := store.ManualActorFor(tracker)
-	if err != nil {
-		return err
-	}
-	result, err := st.ObserveTrackerIssues(ctx, actor, observations)
-	if err != nil {
-		return err
+	// says jira about something read from GitHub — and since keys are
+	// resolved one at a time, a feed can hold more than one tracker.
+	result := &store.TrackerResult{}
+	for _, group := range byTracker(observations) {
+		actor, err := store.ManualActorFor(group[0].Tracker)
+		if err != nil {
+			return err
+		}
+		applied, err := st.ObserveTrackerIssues(ctx, actor, group)
+		if err != nil {
+			return err
+		}
+		result.Applied = append(result.Applied, applied.Applied...)
 	}
 	if err := writeObserveResult(cmd.OutOrStdout(), result); err != nil {
 		return err
@@ -134,7 +125,7 @@ func runIssueObserve(cmd *cobra.Command, args []string) error {
 }
 
 // issueObservations reads either the one on the command line or the feed.
-func issueObservations(cmd *cobra.Command, args []string, tracker string) ([]store.TrackerObservation, error) {
+func issueObservations(cmd *cobra.Command, args []string, resolver *trackerResolver) ([]store.TrackerObservation, error) {
 	f := cmd.Flags()
 
 	feed, err := f.GetString(flagFeed)
@@ -146,7 +137,7 @@ func issueObservations(cmd *cobra.Command, args []string, tracker string) ([]sto
 			return nil, fmt.Errorf("--%s reads the issue keys itself; drop the %s argument",
 				flagFeed, args[0])
 		}
-		return readIssueFeed(cmd, feed, tracker)
+		return readIssueFeed(cmd, feed, resolver)
 	}
 
 	if len(args) != 1 {
@@ -173,6 +164,10 @@ func issueObservations(cmd *cobra.Command, args []string, tracker string) ([]sto
 		}
 	}
 
+	tracker, err := resolver.For(args[0])
+	if err != nil {
+		return nil, err
+	}
 	observation := store.TrackerObservation{Tracker: tracker, Key: args[0], SyncedAt: at}
 	if f.Changed(flagClosedAt) {
 		observation.ClosedAt = sql.NullString{String: closedAt, Valid: true}
@@ -235,7 +230,7 @@ func (e issueFeedEntry) iteration() *string {
 	return e.Sprint
 }
 
-func readIssueFeed(cmd *cobra.Command, path, tracker string) ([]store.TrackerObservation, error) {
+func readIssueFeed(cmd *cobra.Command, path string, resolver *trackerResolver) ([]store.TrackerObservation, error) {
 	var raw []byte
 	var err error
 	if path == "-" {
@@ -262,7 +257,9 @@ func readIssueFeed(cmd *cobra.Command, path, tracker string) ([]store.TrackerObs
 		}
 		entryTracker := entry.Tracker
 		if entryTracker == "" {
-			entryTracker = tracker
+			if entryTracker, err = resolver.For(entry.Key); err != nil {
+				return nil, err
+			}
 		}
 		if err := store.ValidateTracker(entryTracker); err != nil {
 			return nil, fmt.Errorf("%s: %w", entry.Key, err)
@@ -339,4 +336,21 @@ func writeObserveResult(out io.Writer, result *store.TrackerResult) error {
 		}
 	}
 	return nil
+}
+
+// byTracker splits observations by tracker, keeping the order each tracker
+// first appears in and the order within each.
+func byTracker(observations []store.TrackerObservation) [][]store.TrackerObservation {
+	var groups [][]store.TrackerObservation
+	index := map[string]int{}
+	for _, o := range observations {
+		i, ok := index[o.Tracker]
+		if !ok {
+			i = len(groups)
+			index[o.Tracker] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], o)
+	}
+	return groups
 }

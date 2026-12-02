@@ -441,7 +441,7 @@ func TestProjectSetRefusesTheIssueFlags(t *testing.T) {
 // is nothing there yet.
 func TestProjectAddStillLinksIssues(t *testing.T) {
 	db := initDB(t)
-	id := addProject(t, db, "Split the nodepool", "--issue", "CDSS-1744")
+	id := addProject(t, db, "Split the nodepool", "--issue", "CDSS-1744", "--tracker", "jira")
 
 	out, err := runCLI(t, "project", "show", "--db", db, id)
 	if err != nil {

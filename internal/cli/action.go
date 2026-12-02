@@ -326,10 +326,12 @@ func issueWaitFrom(cmd *cobra.Command) (issue, tracker string, err error) {
 	if issue == "" {
 		return "", "", nil
 	}
-	if tracker, err = f.GetString(flagTracker); err != nil {
+	resolver, err := newTrackerResolver(cmd)
+	if err != nil {
 		return "", "", err
 	}
-	return issue, tracker, store.ValidateTracker(tracker)
+	tracker, err = resolver.For(issue)
+	return issue, tracker, err
 }
 
 func checkProjectExists(ctx context.Context, tx *store.Tx, project sql.NullString) error {

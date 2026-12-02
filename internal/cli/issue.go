@@ -41,11 +41,12 @@ func issueIDFrom(cmd *cobra.Command, arg string) (string, error) {
 	if tracker, _, found := strings.Cut(arg, ":"); found {
 		return arg, store.ValidateTracker(tracker)
 	}
-	tracker, err := cmd.Flags().GetString(flagTracker)
+	resolver, err := newTrackerResolver(cmd)
 	if err != nil {
 		return "", err
 	}
-	if err := store.ValidateTracker(tracker); err != nil {
+	tracker, err := resolver.For(arg)
+	if err != nil {
 		return "", err
 	}
 	return store.IssueID(tracker, arg), nil
@@ -308,11 +309,12 @@ func runIssueLinkChange(cmd *cobra.Command, link bool) error {
 	if err != nil {
 		return err
 	}
-	tracker, err := cmd.Flags().GetString(flagTracker)
+	resolver, err := newTrackerResolver(cmd)
 	if err != nil {
 		return err
 	}
-	if err := store.ValidateTracker(tracker); err != nil {
+	tracker, err := resolver.For(issue)
+	if err != nil {
 		return err
 	}
 	st, err := openStore(cmd)

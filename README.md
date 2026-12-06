@@ -471,7 +471,8 @@ project is reprioritised.
 decides how it closes:
 
 - a **predicate** verb closes when a fact becomes true — `merge` closes when
-  GitHub says merged, `wait_review` when the decision is `APPROVED`
+  GitHub says merged, `wait_review` when the decision is `APPROVED`. Steps a
+  merged or closed pull request skipped are retired as obsolete by the next sync
 - a **human** verb closes when you say so — `write`, `decide`, `investigate`
 
 **Pipelines** are the shape work takes in a repository: closing a `write` step

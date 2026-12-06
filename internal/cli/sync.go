@@ -193,9 +193,15 @@ func reportSettled(out io.Writer, all []store.Settled) {
 	for _, settled := range all {
 		// A ref wait has no pull request to name, so the verb carries the
 		// line on its own rather than printing an empty subject.
-		if settled.PR == "" {
+		switch {
+		case settled.PR == "":
 			fmt.Fprintf(out, "%s closed: %s\n", settled.Action.ID, settled.Action.Verb)
-		} else {
+		case settled.Action.ClosedReason.String == store.ClosedObsolete:
+			// A step the pull request finished without. Saying it "is"
+			// send_for_review would claim an announcement that never happened.
+			fmt.Fprintf(out, "%s retired: %s finished without %s\n",
+				settled.Action.ID, settled.PR, settled.Action.Verb)
+		default:
 			fmt.Fprintf(out, "%s closed: %s is %s\n",
 				settled.Action.ID, settled.PR, settled.Action.Verb)
 		}

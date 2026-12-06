@@ -177,11 +177,132 @@ func TestSettleClosesOutOfOrder(t *testing.T) {
 
 	merge := chain[len(chain)-1]
 	settled := settle(t, st)
-	if !equalStrings(settledIDs(settled), []string{merge.ID}) {
-		t.Fatalf("Settle() closed %v, want the merge step %s", settledIDs(settled), merge.ID)
+	if len(settled) == 0 || settled[0].Action.ID != merge.ID {
+		t.Fatalf("Settle() closed %v, want the merge step %s first", settledIDs(settled), merge.ID)
 	}
-	if got := stateOf(t, st, chain[0].ID); got == ActionDone {
-		t.Error("an unsatisfied step closed as well")
+	if got := stateOf(t, st, merge.ID); got != ActionDone {
+		t.Errorf("merge state = %q, want %q", got, ActionDone)
+	}
+	for _, a := range chain[:len(chain)-1] {
+		if got := stateOf(t, st, a.ID); got == ActionDone {
+			t.Errorf("%s (%s) closed as done, want it retired rather than completed", a.ID, a.Verb)
+		}
+	}
+}
+
+// reasonOf reads why an action closed.
+func reasonOf(t *testing.T, st *Store, id string) string {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := st.Begin(ctx, ActorHuman)
+	if err != nil {
+		t.Fatalf("Begin() returned error: %v", err)
+	}
+	defer tx.Rollback()
+	a, err := tx.LoadAction(ctx, id)
+	if err != nil {
+		t.Fatalf("LoadAction() returned error: %v", err)
+	}
+	return a.ClosedReason.String
+}
+
+// TestSettleRetiresReviewStepsAfterMerge is the solo-repository case: the
+// author merges without announcing or asking for review. Merge completes;
+// send_for_review and wait_review can never be answered, so they leave the
+// queue as obsolete rather than waiting for ever.
+func TestSettleRetiresReviewStepsAfterMerge(t *testing.T) {
+	st := newStore(t)
+	pr, chain := pipelineFor(t, st, PipelineReview) // undraft → send_for_review → wait_review → merge
+
+	observe(t, st, pr, func(p *PR) {
+		p.IsDraft = sql.NullBool{Bool: false, Valid: true}
+		p.State = sql.NullString{String: PRStateMerged, Valid: true}
+	})
+
+	settle(t, st)
+
+	want := map[string]string{
+		"undraft":         ClosedCompleted,
+		"send_for_review": ClosedObsolete,
+		"wait_review":     ClosedObsolete,
+		"merge":           ClosedCompleted,
+	}
+	for _, a := range chain {
+		if got := reasonOf(t, st, a.ID); got != want[a.Verb] {
+			t.Errorf("%s (%s) closed_reason = %q, want %q", a.ID, a.Verb, got, want[a.Verb])
+		}
+	}
+
+	if settled := settle(t, st); len(settled) != 0 {
+		t.Errorf("the second pass closed %v, want nothing left", settledIDs(settled))
+	}
+}
+
+// TestSettleRetiresTheChainOfAClosedPullRequest: closed without merging, the
+// merge step is as unanswerable as the rest.
+func TestSettleRetiresTheChainOfAClosedPullRequest(t *testing.T) {
+	st := newStore(t)
+	pr, chain := pipelineFor(t, st, PipelineReview)
+
+	observe(t, st, pr, func(p *PR) {
+		p.IsDraft = sql.NullBool{Bool: true, Valid: true}
+		p.State = sql.NullString{String: PRStateClosed, Valid: true}
+	})
+
+	settle(t, st)
+	for _, a := range chain {
+		if got := reasonOf(t, st, a.ID); got != ClosedObsolete {
+			t.Errorf("%s (%s) closed_reason = %q, want %q", a.ID, a.Verb, got, ClosedObsolete)
+		}
+	}
+}
+
+// TestSettleLeavesAnOpenPullRequestsChain: an unanswered review on a pull
+// request that is still open is the queue working, not a stale step.
+func TestSettleLeavesAnOpenPullRequestsChain(t *testing.T) {
+	st := newStore(t)
+	pr, chain := pipelineFor(t, st, PipelineReview)
+
+	observe(t, st, pr, func(p *PR) {
+		p.IsDraft = sql.NullBool{Bool: false, Valid: true}
+		p.State = sql.NullString{String: "OPEN", Valid: true}
+	})
+
+	settle(t, st)
+	for _, a := range chain[1:] {
+		if got := stateOf(t, st, a.ID); got == ActionDone || got == ActionDropped {
+			t.Errorf("%s (%s) is %s on an open pull request", a.ID, a.Verb, got)
+		}
+	}
+}
+
+// TestSettleKeepsAddressingCommentsAfterMerge: review threads can land and be
+// resolved after a merge, so that step is not retired with the rest.
+func TestSettleKeepsAddressingCommentsAfterMerge(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+
+	trackRepo(t, st, "scottlaird/roz")
+	pr := trackPR(t, st, "scottlaird/roz", 1)
+	observe(t, st, pr, func(p *PR) {
+		p.State = sql.NullString{String: PRStateMerged, Valid: true}
+		p.UnresolvedThreads = sql.NullInt64{Int64: 2, Valid: true}
+	})
+
+	a := addAction(t, st, "answer the late comments", "address_comments")
+	tx, err := st.Begin(ctx, ActorHuman)
+	if err != nil {
+		t.Fatalf("Begin() returned error: %v", err)
+	}
+	if err := tx.LinkPR(ctx, a, pr.ID, RoleSubject); err != nil {
+		t.Fatalf("LinkPR() returned error: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit() returned error: %v", err)
+	}
+
+	if settled := settle(t, st); len(settled) != 0 {
+		t.Errorf("Settle() closed %v, want address_comments left open", settledIDs(settled))
 	}
 }
 

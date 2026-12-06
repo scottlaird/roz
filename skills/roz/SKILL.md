@@ -132,7 +132,11 @@ says which is which:
   `wait_review` (`pr_approved`), `wait_review_from` (`pr_approved_by`, a named
   owner rather than anyone), `address_comments` (`pr_threads_clear`), `rebase`,
   `undraft`, `send_for_review`, `wait_ref`, `wait_issue`. These close themselves
-  when the fact becomes true, with `predicate` as the actor.
+  when the fact becomes true, with `predicate` as the actor. Once a pull request
+  is merged or closed, sync retires the steps it skipped (`undraft`,
+  `send_for_review`, `wait_review`, `wait_review_from`, `rebase`, and `merge`
+  if it closed unmerged) as obsolete; `address_comments` stays open, since
+  threads can still be resolved after a merge.
 
 **Do not hand-close a predicate action.** `roz action close NA7` will not stop
 you — no check refuses it — and the result is a judgement recorded where there

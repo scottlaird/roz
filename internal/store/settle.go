@@ -30,6 +30,11 @@ type Settled struct {
 // call — merging a pull request that was already approved closes wait_review
 // and then merge. The loop is bounded by the number of candidates, since each
 // pass must close at least one to continue.
+//
+// Once nothing more is satisfied, the steps a finished pull request left
+// behind are retired as obsolete: see orphanedActions. Because this runs over
+// everything tracked, the first sync after an upgrade clears any backlog of
+// them without a separate command.
 func (s *Store) Settle(ctx context.Context, actor Actor) ([]Settled, error) {
 	return s.settle(ctx, actor, nil)
 }
@@ -62,9 +67,19 @@ func (s *Store) settle(ctx context.Context, actor Actor, scope map[string]bool) 
 
 	var settled []Settled
 	for {
+		reason := ClosedCompleted
 		candidates, err := s.satisfiedActions(ctx, scope)
 		if err != nil {
 			return nil, err
+		}
+		// Retiring waits until nothing more is satisfied, so a step the
+		// finished pull request did complete — merge, on a merge — closes as
+		// completed rather than being swept up as obsolete beside the rest.
+		if len(candidates) == 0 {
+			reason = ClosedObsolete
+			if candidates, err = s.orphanedActions(ctx, scope); err != nil {
+				return nil, err
+			}
 		}
 		if len(candidates) == 0 {
 			return settled, nil
@@ -73,7 +88,7 @@ func (s *Store) settle(ctx context.Context, actor Actor, scope map[string]bool) 
 		var closedAny bool
 		for _, c := range candidates {
 			result, err := s.CloseAction(ctx, actor, CloseRequest{
-				ID: c.action.ID, Reason: ClosedCompleted,
+				ID: c.action.ID, Reason: reason,
 			})
 			if err != nil {
 				return nil, fmt.Errorf("closing %s on %s: %w", c.action.ID, c.action.Verb, err)
@@ -93,6 +108,81 @@ func (s *Store) settle(ctx context.Context, actor Actor, scope map[string]bool) 
 			return settled, nil
 		}
 	}
+}
+
+// orphanedActions returns the open predicate-verb actions about a pull request
+// that is finished, whose predicate can no longer come true.
+//
+// A chain step asks a question on the way to a merge — has it been announced,
+// approved, are the threads clear — and once the pull request is merged or
+// closed nobody is going to answer it. The common case is a solo repository,
+// where the author merges without announcing or asking for review: the merge
+// step closes on its own and send_for_review and wait_review sit in the queue
+// for ever, describing work that will never happen. scottlaird/drivelist
+// collected ninety of them that way.
+//
+// Only actions whose sole subject is the pull request. One that also waits on
+// a ref or a tracker issue is asking something that outlives the merge — that
+// the change reached a release, say — and is left for its own predicate.
+//
+// Only predicates that are steps towards the merge. Review threads can still
+// be resolved after one — the poll window exists for comments that land after
+// a merge — so an address_comments step stays open until they are.
+//
+// Closed as obsolete, the same as a chase standing down: the step did not
+// happen, and calling it completed would inflate any count of reviews done.
+func (s *Store) orphanedActions(ctx context.Context, scope map[string]bool) ([]candidate, error) {
+	tx, err := s.Begin(ctx, ActorHuman)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	pending, err := tx.pendingPredicateActions(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var orphaned []candidate
+	for _, c := range pending {
+		if scope != nil && !scope[c.action.ID] {
+			continue
+		}
+		if c.pr == "" || c.hasWait || c.issue != "" {
+			continue
+		}
+		verb, err := tx.LoadVerb(ctx, c.action.Verb)
+		if err != nil {
+			return nil, err
+		}
+		if !verb.PredicateKey.Valid || !premergePredicates[verb.PredicateKey.String] {
+			continue
+		}
+		pr, err := tx.LoadPR(ctx, c.pr)
+		if err != nil {
+			return nil, err
+		}
+		if !pr.State.Valid {
+			continue
+		}
+		if pr.State.String != PRStateMerged && pr.State.String != PRStateClosed {
+			continue
+		}
+		orphaned = append(orphaned, c)
+	}
+	return orphaned, nil
+}
+
+// premergePredicates are the questions that stop meaning anything once a pull
+// request is finished. pr_merged is among them for a pull request closed
+// without merging; on a merged one it is already true and never reaches here.
+var premergePredicates = map[string]bool{
+	PredicateNotDraft:   true,
+	PredicateAnnounced:  true,
+	PredicateApproved:   true,
+	PredicateApprovedBy: true,
+	PredicateMergeable:  true,
+	PredicateMerged:     true,
 }
 
 // candidate is an open action that closes on a predicate, with enough to find

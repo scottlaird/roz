@@ -424,19 +424,21 @@ func TestSyncSettlesWhatItObserves(t *testing.T) {
 		t.Fatalf("Sync() returned error: %v", err)
 	}
 
-	if result.SettledCount() != 1 {
-		t.Fatalf("settled %d actions, want 1", result.SettledCount())
+	// The merge settles first, as completed; the undraft that the merge left
+	// behind is retired after it, as obsolete.
+	if result.SettledCount() != 2 {
+		t.Fatalf("settled %d actions, want 2", result.SettledCount())
 	}
 	if got := result.Settled[0].Action.ID; got != merge.ID {
-		t.Errorf("settled %s, want the merge action %s", got, merge.ID)
+		t.Errorf("settled %s first, want the merge action %s", got, merge.ID)
 	}
 	if result.Settled[0].PR != key {
 		t.Errorf("settled against %q, want %q", result.Settled[0].PR, key)
 	}
 
-	// The one GitHub did not finish is untouched.
-	if loadAction(t, st, undraft.ID).State == "done" {
-		t.Error("the undraft action closed on a pull request that is still a draft")
+	// The one GitHub did not finish is not counted as done.
+	if got := loadAction(t, st, undraft.ID).State; got != "dropped" {
+		t.Errorf("undraft state = %q, want dropped: a merged draft never undrafted", got)
 	}
 }
 
